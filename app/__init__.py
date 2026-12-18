@@ -2,6 +2,7 @@
 import os
 from flask import Flask
 
+
 app = Flask(
     __name__,
     template_folder="templates",
@@ -21,3 +22,6 @@ COLLEGE_PASSWORD = os.getenv("COLLEGE_PASSWORD", "College@123")
 
 # Importing the routes package registers the URL rules.
 from app import routes  # noqa: E402,F401
+from app.database import create_table
+
+create_table()
