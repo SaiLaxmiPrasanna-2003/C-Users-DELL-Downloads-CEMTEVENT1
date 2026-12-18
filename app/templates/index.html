@@ -1,0 +1,36 @@
+
+<!DOCTYPE html>
+
+<html>
+<head>
+    <title>College Management System</title>
+    <link rel="stylesheet"
+    href="{{ url_for('static', filename='style.css') }}">
+    
+</head>
+
+<body>
+      <!-- Navigation Menu -->
+    <nav>
+    <a href="/">Home</a>
+
+    <a href="/students">Students</a>
+    <a href="/faculty">Faculty</a>
+    <a href="/courses">Courses</a>
+    <a href="/contact">Contact</a>
+    <a href="/logout">Logout</a>
+</nav>
+
+    <!-- Home Page -->
+
+    <div class="container">
+        <h1>College Management System</h1>
+
+        <p>Welcome to our College Management Portal</p>
+
+        <a href="/students" class="btn">Explore Dashboard</a>
+        
+    </div>
+
+</body>
+</html>
