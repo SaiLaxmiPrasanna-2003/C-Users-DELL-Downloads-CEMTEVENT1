@@ -6,8 +6,9 @@ import smtplib
 from email.message import EmailMessage
 
 import qrcode
-from flask import render_template_string, request, redirect, url_for, flash
+from flask import render_template_string, request, redirect, url_for, flash, abort
 from pathlib import Path
+from datetime import datetime, timezone, timedelta
 from dotenv import load_dotenv
 
 
@@ -26,18 +27,13 @@ ALLOWED_EVENTS = {
 ALLOWED_GROUPS = {"Junior", "Senior", "Faculty"}
 
 
-def make_qr_data(registration_code, event_name, participant_type):
-    """Return a base64 PNG data URL for the registration QR."""
-    qr_text = (
-        f"College Event Registration\n"
-        f"Registration ID: {registration_code}\n"
-        f"Event: {event_name}\n"
-        f"Category: {participant_type}"
-    )
-    image = qrcode.make(qr_text)
+def make_qr_data(registration_code, poster_url):
+    """Return a QR image that opens this participant's personal welcome poster."""
+    image = qrcode.make(poster_url)
     buffer = io.BytesIO()
     image.save(buffer, format="PNG")
     return "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode("ascii"), buffer.getvalue()
+
 
 
 def send_registration_email(registration, qr_bytes):
@@ -45,19 +41,63 @@ def send_registration_email(registration, qr_bytes):
     gmail_user = os.getenv("GMAIL_USER")
     gmail_password = os.getenv("GMAIL_APP_PASSWORD")
 
-    print("GMAIL USER:", os.getenv("GMAIL_USER"))
-    print("PASSWORD EXISTS:", bool(os.getenv("GMAIL_APP_PASSWORD")))
-    print("PASSWORD LENGTH:", len(os.getenv("GMAIL_APP_PASSWORD", "")))
-
     if not gmail_user or not gmail_password:
-        raise RuntimeError("Gmail details missing")
-
-    # Remaining email code continues here
+        raise RuntimeError(
+            "Gmail environment variables are missing"
+        )
 
     msg = EmailMessage()
-    msg["Subject"] = f"New Event Registration: {registration['event_name']}"
+
+    msg["Subject"] = (
+        f"New Event Registration: "
+        f"{registration['event_name']}"
+    )
+
     msg["From"] = gmail_user
     msg["To"] = COLLEGE_EMAIL
+
+    msg.set_content(
+        f"""
+New Event Registration Received!
+
+Registration ID: {registration['registration_code']}
+Event: {registration['event_name']}
+Category: {registration['participant_type']}
+
+Name: {registration['participant_name']}
+ID: {registration['participant_id']}
+Email: {registration['email']}
+Mobile: {registration['mobile']}
+Gender: {registration['gender']}
+Department: {registration['department']}
+Designation: {registration.get('designation') or 'N/A'}
+
+Event Details: {registration['event_details']}
+Event Date: {registration['event_date']}
+"""
+    )
+
+    msg.add_attachment(
+        qr_bytes,
+        maintype="image",
+        subtype="png",
+        filename=f"{registration['registration_code']}.png"
+    )
+
+    with smtplib.SMTP(
+        "smtp.gmail.com", 587, timeout=30
+    ) as server:
+
+        server.ehlo()
+        server.starttls()
+        server.ehlo()
+
+        server.login(gmail_user, gmail_password)
+
+        server.send_message(msg)
+
+    app.logger.info("Registration email sent successfully")
+
     msg.set_content(
         "A new event registration was submitted.\n\n"
         f"Registration ID: {registration['registration_code']}\n"
@@ -170,25 +210,65 @@ def register_event():
             "event_details": event_details, "participant_count": 1,
             "event_date": event_date
         }
-        qr_data, qr_bytes = make_qr_data(registration_code, event_name, participant_type)
-        email_status = "Registration saved. Email notification sent to the college email."
+        # The QR contains a web address, not plain registration text.
+        # The address must be reachable by the phone scanning the QR code.
+       
+        # Generate poster URL
+        scheme = (
+            "https"
+            if request.host.endswith(".onrender.com")
+            else "http"
+        )
+
+        poster_url = url_for(
+            "aura_welcome_poster",
+            registration_code=registration_code,
+            _external=True,
+            _scheme=scheme
+        )
+
+        app.logger.info("Poster URL: %s", poster_url)
+
+
+        # Generate QR code with poster link
+        qr_data, qr_bytes = make_qr_data(
+            registration_code,
+            poster_url
+        )
+
+        # Send registration email
         try:
             send_registration_email(registration, qr_bytes)
+
+            email_status = (
+                "Registration successful! "
+                "Email notification sent to the college email."
+            )
+
         except Exception as exc:
-            app.logger.exception("Event registration email failed")
-            email_status = ("Registration saved, but email could not be sent. "
-                            "Check GMAIL_USER and GMAIL_APP_PASSWORD in .env. "
-                            "Your QR code is ready below.")
+            app.logger.exception(
+                "Event registration email failed"
+            )
 
-        return render_template_string(RESULT_TEMPLATE,
-                                      registration=registration,
-                                      qr_data=qr_data,
-                                      email_status=email_status)
+            email_status = (
+                "Registration saved successfully, "
+                "but email could not be sent. "
+                "Please check Gmail settings. "
+                "Your QR code is ready below."
+            )
 
-    return render_template_string(FORM_TEMPLATE,
-                                  event_name=event_name,
-                                  participant_type=participant_type)
+        return render_template_string(
+            RESULT_TEMPLATE,
+            registration=registration,
+            qr_data=qr_data,
+            email_status=email_status
+        )
 
+    return render_template_string(
+        FORM_TEMPLATE,
+        event_name=event_name,
+        participant_type=participant_type
+    )
 
 FORM_TEMPLATE = """
 <!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -236,6 +316,79 @@ a{display:inline-block;margin:10px;padding:13px 20px;border-radius:24px;backgrou
 <a href="{{ qr_data }}" download="{{ registration['registration_code'] }}.png">Download QR Code</a>
 <a href="{{ url_for('home') }}">Back to Home</a>
 </main></body></html>
+"""
+
+@app.route('/aura-welcome/<registration_code>')
+def aura_welcome_poster(registration_code):
+    """Public, personalized AURA poster opened by scanning the QR code."""
+    conn = get_db_connection()
+    registration = conn.execute(
+        "SELECT registration_code, event_name, participant_name, participant_type "
+        "FROM event_registrations WHERE registration_code = ?",
+        (registration_code,)
+    ).fetchone()
+    conn.close()
+
+    if registration is None:
+        abort(404)
+
+    # Use Indian Standard Time for the scan timestamp.
+    scanned_at = datetime.now(timezone(timedelta(hours=5, minutes=30))).strftime("%d %B %Y | %I:%M:%S %p IST")
+    return render_template_string(AURA_POSTER_TEMPLATE,
+                                  registration=registration,
+                                  scanned_at=scanned_at)
+
+
+AURA_POSTER_TEMPLATE = """
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="theme-color" content="#160d2b">
+<title>Welcome to AURA</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;padding:22px 12px;display:flex;align-items:center;justify-content:center;
+font-family:Georgia,'Times New Roman',serif;color:#fff8e8;
+background:radial-gradient(circle at 50% 0%,#65408d 0,#24143e 42%,#10091e 100%)}
+.poster{position:relative;overflow:hidden;width:min(100%,650px);min-height:780px;padding:38px 25px;
+text-align:center;border:2px solid #d8b66b;border-radius:28px;
+background:linear-gradient(160deg,#35204fdd,#160d2bee),radial-gradient(circle,#8c5aa0,#160d2b);
+box-shadow:0 20px 65px #0009}
+.poster:before,.poster:after{content:'✦   ✧       ✦       ✧   ✦';position:absolute;left:0;right:0;color:#e6c77c;opacity:.7;letter-spacing:15px;font-size:20px}
+.poster:before{top:18px}.poster:after{bottom:18px}
+.logo{width:126px;height:126px;margin:14px auto 24px;border:2px solid #e5c77f;border-radius:50%;
+display:flex;align-items:center;justify-content:center;color:#f8dda0;font-family:Arial,sans-serif;font-size:29px;
+font-weight:800;letter-spacing:5px;box-shadow:0 0 28px #e5c77f55,inset 0 0 20px #e5c77f22}
+.kicker{font: bold 13px Arial,sans-serif;letter-spacing:6px;color:#e8cb8a;text-transform:uppercase}
+h1{font-size:clamp(36px,8vw,62px);line-height:1.05;margin:18px 0 8px;color:#f7d990;letter-spacing:3px}
+.event{font:600 16px Arial,sans-serif;letter-spacing:3px;color:#fff1ce;text-transform:uppercase}
+.rule{width:75%;height:1px;margin:30px auto;background:linear-gradient(90deg,transparent,#e7c77d,transparent)}
+.welcome{font:14px Arial,sans-serif;letter-spacing:4px;color:#e8cb8a;text-transform:uppercase}
+.name{font-size:clamp(30px,7vw,48px);line-height:1.15;margin:16px 0;color:#fff}
+.message{max-width:440px;margin:0 auto;color:#f1e6d3;font:16px/1.7 Arial,sans-serif}
+.timestamp{margin:42px auto 0;padding:15px 12px;border-top:1px solid #d9b96c88;border-bottom:1px solid #d9b96c88;
+font:12px/1.7 Arial,sans-serif;letter-spacing:1px;color:#e8d6b2}
+.footer{margin-top:26px;color:#e8cb8a;font:11px Arial,sans-serif;letter-spacing:4px}
+@media(max-width:480px){.poster{min-height:700px;padding:34px 18px}.logo{width:108px;height:108px}.timestamp{margin-top:32px}}
+</style>
+</head>
+<body>
+<main class="poster">
+  <div class="logo" aria-label="AURA logo">AURA</div>
+  <div class="kicker">You are invited</div>
+  <h1>WELCOME</h1>
+  <div class="event">AURA · {{ registration['event_name'] }}</div>
+  <div class="rule"></div>
+  <div class="welcome">A special welcome for</div>
+  <div class="name">{{ registration['participant_name'] }}</div>
+  <p class="message">We are delighted to have you with us. Get ready to celebrate, make memories and enjoy the moment!</p>
+  <div class="timestamp">YOUR QR WAS SCANNED<br>{{ scanned_at }}</div>
+  <div class="footer">AURA · CELEBRATE THE MOMENT</div>
+</main>
+</body>
+</html>
 """
 
 

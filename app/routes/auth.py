@@ -2,8 +2,27 @@ import os
 import sqlite3
 import smtplib
 from email.message import EmailMessage
-
+from app import app
 from flask import render_template_string, request, redirect, url_for, session, flash
+
+from flask import request, redirect, url_for, session
+
+# Public pages - Login required లేదు
+public_endpoints = {
+    "welcome",
+    "aura_welcome_poster",
+    "static"
+}
+
+@app.before_request
+def require_login():
+
+    if request.endpoint in public_endpoints:
+        return
+
+    if not session.get("logged_in"):
+        return redirect(url_for("welcome"))
+
 
 from app import app, COLLEGE_PASSWORD
 from app.database.connection import get_db_connection
@@ -242,7 +261,8 @@ def logout():
 @app.before_request
 def protect_pages():
 
-    if request.endpoint == 'welcome':
+    # QR welcome posters must be viewable without logging into the college portal.
+    if request.endpoint in {'welcome', 'aura_welcome_poster'}:
         return None
 
     if not session.get('logged_in'):

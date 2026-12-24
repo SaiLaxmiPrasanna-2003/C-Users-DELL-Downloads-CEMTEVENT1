@@ -1,0 +1,23 @@
+AURA PERSONALIZED QR WELCOME POSTER
+
+What changed:
+- Each newly generated registration QR now opens a unique public AURA welcome poster.
+- The poster displays the registered participant name, event name, and the actual scan date/time in India Standard Time.
+- Scanning the QR does not require a college portal login.
+- Existing registration, database, and email logic are retained.
+
+IMPORTANT FOR PHONE SCANNING:
+The QR contains the website address used when registration is submitted.
+For scanning from another phone, the Flask project must be deployed to a public HTTPS address,
+or run on a LAN address reachable by that phone. A QR generated using localhost/127.0.0.1
+will only work on the computer running Flask. After deployment, generate new QR codes so
+they contain the deployed public website address. Old QR codes created before this update
+still contain plain text and must be regenerated.
+
+PARTY LOGO:
+The poster currently uses a built-in AURA wordmark because no separate logo image was
+included with the project upload. Once you provide the official logo, place it at:
+app/static/aura_logo.png and the poster can be updated to display it.
+
+The original .env and college.db are intentionally not included in this package.
+Keep your own local .env and college.db files unchanged. Do not upload or share .env.
